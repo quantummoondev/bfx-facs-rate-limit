@@ -1,4 +1,12 @@
 {
+  "rate-limit": {
+    "resources": {
+      "default": {
+        "limit": 1,
+        "interval": 1
+      }
+    }
+  },
   "test": {
     "exempt": [
       "exempt-user"
@@ -20,6 +28,18 @@
       "conc": {
         "limit": 2,
         "interval": 30
+      },
+      "short2": {
+        "limit": 2,
+        "interval": 1
+      }
+    }
+  },
+  "bad": {
+    "resources": {
+      "x": {
+        "limit": 0,
+        "interval": 60
       }
     }
   }

@@ -11,7 +11,7 @@ const sleep = (ms) => new Promise(resolve => {
 let redisFacility, redis, fac
 
 const setup = async () => {
-  redisFacility = new RedisFacility({ ctx: { root: './' } }, {}, {})
+  redisFacility = new RedisFacility({ ctx: { root: './' } }, { ns: 'redis' }, {})
   await new Promise(resolve => redisFacility.start(() => resolve()))
   redis = redisFacility.cli_rw
 
@@ -127,6 +127,8 @@ test('exempt ids are never counted', { timeout: 5000 }, async (t) => {
   const [busy] = await fac.acquire('conc', 'exempt-user')
   t.is(busy, 0, 'acquire is always granted for exempt ids')
   t.is(await redis.get('rate-limit:conc:exempt-user'), null, 'no slot is created')
+
+  t.is(await fac.release('conc', 'exempt-user'), 0, 'release is a no-op for exempt ids')
 })
 
 test('unknown resources reject', { timeout: 5000 }, async (t) => {
@@ -135,6 +137,87 @@ test('unknown resources reject', { timeout: 5000 }, async (t) => {
   await t.exception(() => fac.consume('missing', 'user-1'), /unknown rate-limit resource/)
   await t.exception(() => fac.acquire('missing', 'user-1'), /unknown rate-limit resource/)
   t.pass()
+})
+
+test('denied hits consume nothing', { timeout: 5000 }, async (t) => {
+  await flush()
+
+  await fac.consume('short2', 'user-1')
+  await fac.consume('short2', 'user-1')
+  const [limited] = await fac.consume('short2', 'user-1')
+  t.is(limited, 1, 'third hit is limited')
+  t.is(await redis.get('rate-limit:short2:user-1'), '2', 'the denial left the counter at the limit')
+
+  for (let i = 0; i < 3; i += 1) {
+    await fac.consume('rolling', 'user-1')
+  }
+  const [rLimited] = await fac.consume('rolling', 'user-1')
+  t.is(rLimited, 1, 'fourth rolling hit is limited')
+  t.is(await redis.zcard('rate-limit:rolling:user-1'), 3, 'the rolling denial added no member')
+})
+
+test('concurrent consumers are capped exactly at the limit', { timeout: 5000 }, async (t) => {
+  await flush()
+
+  const results = await Promise.all(Array.from({ length: 10 }, () => fac.consume('fixed', 'user-1')))
+  const allowed = results.filter(([limited]) => limited === 0).length
+  t.is(allowed, 3, 'exactly three of ten concurrent hits are allowed')
+})
+
+test('concurrent acquirers are capped and releases drain the counter', { timeout: 5000 }, async (t) => {
+  await flush()
+
+  const results = await Promise.all(Array.from({ length: 10 }, () => fac.acquire('short2', 'user-1')))
+  const granted = results.filter(([limited]) => limited === 0).length
+  t.is(granted, 2, 'exactly two of ten concurrent acquires are granted')
+
+  await Promise.all(Array.from({ length: 10 }, () => fac.release('short2', 'user-1')))
+  t.is(await redis.get('rate-limit:short2:user-1'), null, 'the counter is gone after the releases')
+})
+
+test('acquire grant reports the remaining window', { timeout: 5000 }, async (t) => {
+  await flush()
+  await redis.set('rate-limit:conc:user-1', 1)
+  await redis.pexpire('rate-limit:conc:user-1', 5000)
+
+  const [limited, ttl] = await fac.acquire('conc', 'user-1')
+  t.is(limited, 0, 'slot is granted')
+  t.ok(ttl > 0 && ttl <= 10, `grant reports the remaining ttl, not the full window: ${ttl}`)
+})
+
+test('release on an unknown key is a no-op', { timeout: 5000 }, async (t) => {
+  await flush()
+
+  t.is(await fac.release('conc', 'ghost'), 0, 'no slot is freed')
+  t.is(await redis.get('rate-limit:conc:ghost'), null, 'no key is left behind')
+})
+
+test('bad ids are rejected', { timeout: 5000 }, async (t) => {
+  await t.exception(() => fac.consume('fixed', ''), /non-empty string/)
+  await t.exception(() => fac.consume('fixed', undefined), /non-empty string/)
+  await t.exception(() => fac.acquire('conc', ''), /non-empty string/)
+  await t.exception(() => fac.release('conc', 42), /non-empty string/)
+  t.pass()
+})
+
+test('exempt ids still require a known resource', { timeout: 5000 }, async (t) => {
+  await t.exception(() => fac.consume('missing', 'exempt-user'), /unknown rate-limit resource/)
+  await t.exception(() => fac.acquire('missing', 'exempt-user'), /unknown rate-limit resource/)
+  t.pass()
+})
+
+test('invalid configs fail at start', { timeout: 5000 }, async (t) => {
+  const bad = new RateLimitFacility({ ctx: { root: './' } }, { client: redis, ns: 'bad' }, {})
+  await t.exception(
+    () => new Promise((resolve, reject) => { bad.start(err => (err ? reject(err) : resolve())) }),
+    /positive integer/
+  )
+
+  const missing = new RateLimitFacility({ ctx: { root: './' } }, { client: redis, ns: 'missing-ns' }, {})
+  await t.exception(
+    () => new Promise((resolve, reject) => { missing.start(err => (err ? reject(err) : resolve())) }),
+    /requires a "resources" map/
+  )
 })
 
 unhook('teardown', { timeout: 10000 }, teardown)

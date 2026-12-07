@@ -20,6 +20,7 @@ const SCRIPTS = {
       return {0, ttl}
     end
     if current > tonumber(ARGV[1]) then
+      redis.call('DECR', KEYS[1])
       return {1, redis.call('TTL', KEYS[1])}
     end
     return {0, redis.call('TTL', KEYS[1])}
@@ -32,7 +33,7 @@ const SCRIPTS = {
     local count = redis.call('ZCARD', KEYS[1])
     if count >= limit then
       local oldest = redis.call('ZRANGE', KEYS[1], 0, 0, 'WITHSCORES')
-      return {1, math.ceil((tonumber(oldest[2]) + window - now) / 1000)}
+      return {1, math.max(1, math.ceil((tonumber(oldest[2]) + window - now) / 1000))}
     end
     redis.call('ZADD', KEYS[1], now, ARGV[4])
     redis.call('PEXPIRE', KEYS[1], window)
@@ -48,7 +49,7 @@ const SCRIPTS = {
       redis.call('DECR', KEYS[1])
       return {1, redis.call('TTL', KEYS[1])}
     end
-    return {0, ttl}
+    return {0, redis.call('TTL', KEYS[1])}
   `,
   [RELEASE]: `
     local count = redis.call('DECR', KEYS[1])
@@ -66,7 +67,10 @@ class RateLimitFacility extends Base {
 
     this.name = 'rate-limit'
     this._hasConf = true
-    this.opts = Object.assign({ ns: this.name }, this.opts)
+    // The base already defaulted opts.ns to its own name ('facility'); re-default
+    // from the original opts so a direct instantiation without ns finds the
+    // 'rate-limit' config key, while an explicit opts.ns still wins.
+    this.opts = Object.assign({ ns: this.name }, opts)
     this.init()
 
     this._clients = this._clientsFromOpts(opts)
@@ -106,8 +110,8 @@ class RateLimitFacility extends Base {
         throw new Error(`rate-limit resource "${resource}" requires a positive integer "limit"`)
       }
 
-      if (typeof conf.interval !== 'number' || conf.interval < 1) {
-        throw new Error(`rate-limit resource "${resource}" requires an "interval" in seconds`)
+      if (!Number.isInteger(conf.interval) || conf.interval < 1) {
+        throw new Error(`rate-limit resource "${resource}" requires an integer "interval" in seconds`)
       }
 
       if (conf.window !== undefined && conf.window !== 'fixed' && conf.window !== 'rolling') {
@@ -139,7 +143,18 @@ class RateLimitFacility extends Base {
   }
 
   _key (resource, id) {
+    if (typeof id !== 'string' || id === '') {
+      throw new Error('rate-limit id must be a non-empty string')
+    }
+
     return `${KEY_PREFIX}:${resource}:${id}`
+  }
+
+  _validate (resource, id) {
+    const conf = this._confFor(resource)
+    const key = this._key(resource, id)
+
+    return { conf, key }
   }
 
   _clientFor (key) {
@@ -156,12 +171,12 @@ class RateLimitFacility extends Base {
   }
 
   consume (resource, id) {
+    const { conf, key } = this._validate(resource, id)
+
     if (this.isExempt(id)) {
       return Promise.resolve([0, 0])
     }
 
-    const conf = this._confFor(resource)
-    const key = this._key(resource, id)
     const client = this._clientFor(key)
 
     if (conf.window === 'rolling') {
@@ -173,12 +188,12 @@ class RateLimitFacility extends Base {
   }
 
   acquire (resource, id) {
+    const { conf, key } = this._validate(resource, id)
+
     if (this.isExempt(id)) {
       return Promise.resolve([0, 0])
     }
 
-    const conf = this._confFor(resource)
-    const key = this._key(resource, id)
     const client = this._clientFor(key)
 
     return client[ACQUIRE](key, conf.limit, conf.interval)

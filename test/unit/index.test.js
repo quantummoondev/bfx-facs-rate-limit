@@ -66,6 +66,18 @@ test('unit', async (t) => {
     t.pass()
   })
 
+  await t.test('defaults the namespace to rate-limit', async (t) => {
+    const fac = new RateLimitFacility({ ctx: { root: './' } }, { client: makeClient('only') }, {})
+    t.is(fac.opts.ns, 'rate-limit', 'ns defaults to the facility name')
+    t.ok(fac.conf, 'the rate-limit config namespace resolves')
+
+    await new Promise((resolve, reject) => {
+      fac.start(err => (err ? reject(err) : resolve()))
+    })
+    t.is(fac.active, 1)
+    t.pass()
+  })
+
   await t.test('isExempt reflects the conf', (t) => {
     const fac = new RateLimitFacility({ ctx: { root: './' } }, { client: makeClient('only'), ns: 'test' }, {})
     t.ok(fac.isExempt('exempt-user'))

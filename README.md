@@ -27,20 +27,26 @@ through `opts` and defines its Lua commands on it. The client is normally the
 `cli_rw` of an existing bfx-facs-redis facility.
 
 ```js
-// within a worker constructor
-this.setInitFacs([
-  // start the redis facility first
-  ['fac', 'bfx-facs-redis', '0', '0', {}, -4],
+// within a worker
+init () {
+  super.init()
 
-  ['fac', 'bfx-facs-rate-limit', '0', '0', () => {
-    return {
-      client: this.redis_0.cli_rw
-      // or, for a sharded store:
-      // clients: this.redis_store.rw
-    }
-  }, -3]
-])
+  this.setInitFacs([
+    // the redis facility must start first (lower priority number)
+    ['fac', '@bitfinex/bfx-facs-redis', 'p0', 'p0', { /* redis conf */ }, -1],
+    ['fac', '@bitfinex/bfx-facs-rate-limit', 'p0', 'p0', () => ({
+      client: this.redis_p0.cli_rw
+      // or, for a sharded store (one ioredis client per store):
+      // clients: this.redisStore_p0.rw
+    }), 0]
+  ])
+}
 ```
+
+The worker reaches the facility as `this.rateLimit_p0` (the cleaned facility
+name, camelCased, plus the label). The third tuple element is the `ns` that
+selects the namespace in the config file; the fourth is the label used to
+store and reach the facility on the worker.
 
 Sharding: when `clients` has more than one entry, every key is routed to a
 client with `crc-32(key) % clients.length`, so a given resource + id always
@@ -48,12 +54,13 @@ lands on the same client.
 
 ### Configuration
 
-`config/facs/rate-limit.config.json`, keyed by the facility namespace
-(`opts.ns`, which defaults to `rate-limit`):
+`config/facs/rate-limit.config.json` in your service, keyed by the facility
+namespace — the `ns` of the `setInitFacs` tuple (`opts.ns`, which defaults to
+`rate-limit` when the facility is instantiated directly):
 
 ```json
 {
-  "rate-limit": {
+  "p0": {
     "exempt": ["user-123"],
     "resources": {
       "deposit": { "limit": 3, "interval": 60 },
@@ -64,23 +71,36 @@ lands on the same client.
 ```
 
 - `resources.<name>.limit` (required, positive integer) — max hits per window.
-- `resources.<name>.interval` (required, seconds) — window length.
+- `resources.<name>.interval` (required, integer seconds) — window length.
 - `resources.<name>.window` (optional, `"fixed"` | `"rolling"`) — defaults to
   `"fixed"`. Fixed: a counter that resets `interval` seconds after the first
   hit. Rolling: a sliding window where each hit ages out after `interval`.
 - `exempt` (optional, list of ids) — never counted.
 
-Keys are created as `rate-limit:<resource>:<id>`.
+The config is validated when the facility starts: an invalid resource or a
+missing `resources` map makes the worker fail fast on boot, not at the first
+request. Keys are created as `rate-limit:<resource>:<id>`; `id` must be a
+non-empty string (bad ids throw).
 
 ## Main functions
+
+All methods resolve a promise and throw (synchronously) on programming errors
+(unknown resource, bad id — checked even for exempt ids, which are otherwise
+never counted and never touch redis). One resource should use one mode:
+`consume` and `acquire` share the same counter key, so mixing them on one
+resource is a misconfiguration. A denied `consume` or `acquire` never
+mutates the counter.
 
 ### `fac.consume(resource, id) => Promise<[limited, ttl]>`
 
 Consume one hit of a rate window (fixed or rolling, per the resource
-config).
+config). A denied hit consumes nothing.
 
 - `limited (number)` — `0` allowed, `1` over the limit
-- `ttl (number)` — seconds until the window resets
+- `ttl (number)` — seconds to wait. Fixed: until the window resets. Rolling:
+  on a denial, until the oldest hit ages out (at least 1); on an allowance,
+  the window length. For a counter that was set by hand without an expiry the
+  raw `TTL` of `-1` is reported.
 
 ### `fac.acquire(resource, id) => Promise<[limited, ttl]>`
 
@@ -93,7 +113,10 @@ acquire leaves the counter unchanged.
 ### `fac.release(resource, id) => Promise<number>`
 
 Free a concurrency slot taken with `acquire`. Returns the remaining slots,
-`0` once the last one is freed.
+`0` once the last one is freed. Release exactly once per successful
+`acquire`: releasing more (or releasing one that was never taken) removes
+the counter even while other holders still have slots, so late acquires can
+then exceed the configured concurrency.
 
 ### `fac.isExempt(id) => boolean`
 
@@ -104,7 +127,7 @@ Whether the id is in the `exempt` list.
 Rate-limit a resource (fixed window, 3 hits / 60s):
 
 ```js
-const [limited, ttl] = await this.facs['rate-limit'].consume('deposit', userId)
+const [limited, ttl] = await this.rateLimit_p0.consume('deposit', userId)
 
 if (limited) {
   return reply.status(429).send({ error: `try again in ${ttl}s` })
@@ -114,7 +137,7 @@ if (limited) {
 Concurrency guard (at most 2 simultaneous operations per user):
 
 ```js
-const [busy] = await fac.acquire('transfer', userId)
+const [busy] = await this.rateLimit_p0.acquire('transfer', userId)
 
 if (busy) {
   throw new Error('user already has a transfer running')
@@ -123,6 +146,6 @@ if (busy) {
 try {
   await doTransfer()
 } finally {
-  await fac.release('transfer', userId)
+  await this.rateLimit_p0.release('transfer', userId)
 }
 ```
