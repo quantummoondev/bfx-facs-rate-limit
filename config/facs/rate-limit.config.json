@@ -1,0 +1,26 @@
+{
+  "test": {
+    "exempt": [
+      "exempt-user"
+    ],
+    "resources": {
+      "fixed": {
+        "limit": 3,
+        "interval": 60
+      },
+      "short": {
+        "limit": 1,
+        "interval": 1
+      },
+      "rolling": {
+        "limit": 3,
+        "interval": 1,
+        "window": "rolling"
+      },
+      "conc": {
+        "limit": 2,
+        "interval": 30
+      }
+    }
+  }
+}

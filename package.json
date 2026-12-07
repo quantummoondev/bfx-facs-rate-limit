@@ -1,0 +1,44 @@
+{
+  "name": "@bitfinex/bfx-facs-rate-limit",
+  "version": "1.0.0",
+  "private": false,
+  "description": "Bitfinex Redis Rate Limit Facility",
+  "author": {
+    "name": "prdn",
+    "email": "paolo@bitfinex.com"
+  },
+  "main": "index.js",
+  "keywords": [
+    "bitfinex"
+  ],
+  "dependencies": {
+    "@bitfinex/bfx-facs-base": "git+https://github.com/bitfinexcom/bfx-facs-base.git#v2.0.0",
+    "async": "^3.2.6",
+    "crc-32": "^3.2.0"
+  },
+  "devDependencies": {
+    "@bitfinex/bfx-facs-redis": "git+https://github.com/bitfinexcom/bfx-facs-redis.git#v2.0.0",
+    "@bitfinex/lint-js": "^1.1.0",
+    "brittle": "^4.5.0"
+  },
+  "engines": {
+    "node": ">=22.0"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bitfinexcom/bfx-facs-rate-limit.git"
+  },
+  "homepage": "https://github.com/bitfinexcom/bfx-facs-rate-limit",
+  "maintainers": [
+    {
+      "name": "prdn",
+      "email": "paolo@bitfinex.com"
+    }
+  ],
+  "scripts": {
+    "lint": "bfx-lint-js",
+    "lint:fix": "bfx-lint-js --fix",
+    "test": "npm run lint && NODE_ENV=test brittle-node test/**/*.js"
+  }
+}
