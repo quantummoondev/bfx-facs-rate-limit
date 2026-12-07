@@ -117,7 +117,7 @@ test('exempt ids are never counted', { timeout: 5000 }, async (t) => {
   await flush()
 
   t.ok(fac.isExempt('exempt-user'), 'the id is exempt')
-  t.notOk(fac.isExempt('user-1'), 'the id is not exempt')
+  t.absent(fac.isExempt('user-1'), 'the id is not exempt')
 
   const [limited, ttl] = await fac.consume('fixed', 'exempt-user')
   t.is(limited, 0, 'consume is always allowed for exempt ids')

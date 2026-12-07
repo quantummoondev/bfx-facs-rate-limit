@@ -1,7 +1,7 @@
 'use strict'
 
 const test = require('brittle')
-const RateLimitFacility = require('../index')
+const RateLimitFacility = require('../../index')
 
 const EXPECTED_COMMANDS = [
   'rateLimitConsumeFixed',
@@ -19,7 +19,7 @@ const makeClient = (id) => ({
 })
 
 test('unit', async (t) => {
-  await t.test('constructor requires a client', (t) => {
+  await t.test('constructor requires a client', async (t) => {
     await t.exception(
       () => new RateLimitFacility({ ctx: { root: './' } }, { ns: 'test' }, {}),
       /opts\.client or opts\.clients/
@@ -35,7 +35,7 @@ test('unit', async (t) => {
     })
 
     clients.forEach(client => {
-      t.deepEqual(client.defined, EXPECTED_COMMANDS, `commands defined on ${client.id}`)
+      t.alike(client.defined, EXPECTED_COMMANDS, `commands defined on ${client.id}`)
     })
     t.pass()
   })
@@ -69,7 +69,7 @@ test('unit', async (t) => {
   await t.test('isExempt reflects the conf', (t) => {
     const fac = new RateLimitFacility({ ctx: { root: './' } }, { client: makeClient('only'), ns: 'test' }, {})
     t.ok(fac.isExempt('exempt-user'))
-    t.notOk(fac.isExempt('user-1'))
+    t.absent(fac.isExempt('user-1'))
     t.pass()
   })
 })
