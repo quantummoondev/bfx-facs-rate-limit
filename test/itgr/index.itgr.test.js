@@ -4,9 +4,7 @@ const test = require('brittle')
 const RedisFacility = require('@bitfinex/bfx-facs-redis')
 const RateLimitFacility = require('../../index')
 
-const sleep = (ms) => new Promise(resolve => {
-  setTimeout(resolve, ms)
-})
+const { setTimeout: sleep } = require('node:timers/promises')
 
 let redisFacility, redis, fac
 
