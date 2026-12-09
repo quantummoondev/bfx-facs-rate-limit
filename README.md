@@ -8,7 +8,6 @@ concurrency slots, all backed by Lua scripts run against an ioredis client.
 ```
 git clone https://github.com/bitfinexcom/bfx-facs-rate-limit
 cd bfx-facs-rate-limit
-git remote add upstream https://github.com/bitfinexcom/bfx-facs-rate-limit
 ```
 
 ## Usage

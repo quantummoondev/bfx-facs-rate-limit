@@ -3,17 +3,12 @@
   "version": "1.0.0",
   "private": false,
   "description": "Bitfinex Redis Rate Limit Facility",
-  "author": {
-    "name": "prdn",
-    "email": "paolo@bitfinex.com"
-  },
   "main": "index.js",
   "keywords": [
     "bitfinex"
   ],
   "dependencies": {
     "@bitfinex/bfx-facs-base": "git+https://github.com/bitfinexcom/bfx-facs-base.git#v2.0.0",
-    "async": "^3.2.6",
     "crc-32": "^1.2.2"
   },
   "devDependencies": {

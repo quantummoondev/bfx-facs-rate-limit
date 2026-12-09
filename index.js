@@ -1,6 +1,5 @@
 'use strict'
 
-const async = require('async')
 const CRC = require('crc-32')
 const Base = require('@bitfinex/bfx-facs-base')
 
@@ -88,14 +87,18 @@ class RateLimitFacility extends Base {
   }
 
   _start (cb) {
-    async.series([
-      next => { super._start(next) },
-      next => {
-        this._validateConf()
-        this._defineCommands()
-        next()
-      }
-    ], cb)
+    // The base start is callback-based; bridge it once so the ordered steps
+    // run with await, and report failures back through cb.
+    const run = async () => {
+      await new Promise((resolve, reject) => {
+        super._start(err => (err ? reject(err) : resolve()))
+      })
+      this._validateConf()
+      this._defineCommands()
+      cb()
+    }
+
+    run().catch(err => cb(err))
   }
 
   _validateConf () {
