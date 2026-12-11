@@ -190,6 +190,96 @@ test('release on an unknown key is a no-op', { timeout: 5000 }, async (t) => {
   t.is(await redis.get('rate-limit:conc:ghost'), null, 'no key is left behind')
 })
 
+test('sliding window allows up to the limit and denied hits are read-only', { timeout: 10000 }, async (t) => {
+  await flush()
+
+  const [l0] = await fac.consume('sliding', 'user-1')
+  t.is(l0, 0, 'first hit is allowed')
+
+  const [l1] = await fac.consume('sliding', 'user-1')
+  t.is(l1, 0, 'second hit is allowed at the limit')
+
+  await sleep(2000)
+
+  const ttlBefore = await redis.ttl('rate-limit:sliding:user-1')
+  const [l2, ttl] = await fac.consume('sliding', 'user-1')
+  t.is(l2, 1, 'third hit is limited')
+  t.ok(ttl >= 0 && ttl <= 3, `ttl is within the window: ${ttl}`)
+  t.ok(await redis.ttl('rate-limit:sliding:user-1') <= ttlBefore, 'the denial refreshed nothing')
+  t.is(await redis.get('rate-limit:sliding:user-1'), '2', 'the counter is unchanged')
+})
+
+test('sliding window refreshes the ttl on allowed hits', { timeout: 10000 }, async (t) => {
+  await flush()
+
+  const [l0, ttl0] = await fac.consume('sliding2', 'user-1')
+  t.is(l0, 0, 'first hit is allowed')
+  t.ok(ttl0 >= 2 && ttl0 <= 3, `the window starts at the full interval: ${ttl0}`)
+
+  await sleep(2000)
+
+  const [l1, ttl1] = await fac.consume('sliding2', 'user-1')
+  t.is(l1, 0, 'second hit is allowed')
+  t.ok(ttl1 >= 2, `the ttl was refreshed by the allowed hit: ${ttl1}`)
+})
+
+test('sliding mode serves acquire and release', { timeout: 5000 }, async (t) => {
+  await flush()
+
+  const [a0] = await fac.acquire('sliding', 'user-1')
+  t.is(a0, 0, 'first acquire is allowed')
+
+  const [a1] = await fac.acquire('sliding', 'user-1')
+  t.is(a1, 0, 'second acquire is allowed at the limit')
+
+  const [a2] = await fac.acquire('sliding', 'user-1')
+  t.is(a2, 1, 'third acquire is denied')
+
+  t.is(await fac.release('sliding', 'user-1'), 1, 'release frees one hit')
+
+  const [a3] = await fac.acquire('sliding', 'user-1')
+  t.is(a3, 0, 'the freed hit can be taken again')
+
+  t.is(await fac.release('sliding', 'user-1'), 1, 'the other hit is still held')
+  t.is(await fac.release('sliding', 'user-1'), 0, 'the last release removes the counter')
+  t.is(await redis.get('rate-limit:sliding:user-1'), null, 'no key is left behind')
+})
+
+test('sliding release refreshes the ttl and a stale release is a no-op', { timeout: 10000 }, async (t) => {
+  await flush()
+
+  await fac.consume('sliding', 'user-1')
+  await fac.consume('sliding', 'user-1')
+
+  await sleep(2000)
+
+  t.is(await fac.release('sliding', 'user-1'), 1, 'one hit left after the release')
+  t.ok(await redis.ttl('rate-limit:sliding:user-1') >= 2, 'the release refreshed the window')
+
+  t.is(await fac.release('sliding', 'user-1'), 0, 'the last release removes the counter')
+  t.is(await redis.get('rate-limit:sliding:user-1'), null)
+
+  t.is(await fac.release('sliding', 'user-1'), 0, 'a release after expiry is a no-op')
+  t.is(await redis.get('rate-limit:sliding:user-1'), null, 'no key is left behind')
+})
+
+test('opts.keyPrefix customizes the redis keys', { timeout: 5000 }, async (t) => {
+  await flush()
+
+  const fac2 = new RateLimitFacility({ ctx: { root: './' } }, {
+    client: redis,
+    ns: 'test',
+    keyPrefix: 'svc:rl'
+  }, {})
+  await new Promise(resolve => fac2.start(() => resolve()))
+
+  await fac2.consume('sliding', 'user-1')
+  t.is(await redis.get('svc:rl:sliding:user-1'), '1', 'the counter is stored under the custom prefix')
+  t.is(await redis.get('rate-limit:sliding:user-1'), null, 'the default prefix is not touched')
+
+  await new Promise(resolve => fac2.stop(() => resolve()))
+})
+
 test('bad ids are rejected', { timeout: 5000 }, async (t) => {
   await t.exception(() => fac.consume('fixed', ''), /non-empty string/)
   await t.exception(() => fac.consume('fixed', undefined), /non-empty string/)
@@ -215,6 +305,12 @@ test('invalid configs fail at start', { timeout: 5000 }, async (t) => {
   await t.exception(
     () => new Promise((resolve, reject) => { missing.start(err => (err ? reject(err) : resolve())) }),
     /requires a "resources" map/
+  )
+
+  const badWin = new RateLimitFacility({ ctx: { root: './' } }, { client: redis, ns: 'badwin' }, {})
+  await t.exception(
+    () => new Promise((resolve, reject) => { badWin.start(err => (err ? reject(err) : resolve())) }),
+    /unknown "window"/
   )
 })
 

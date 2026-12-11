@@ -3,12 +3,14 @@
 const CRC = require('crc-32')
 const Base = require('@bitfinex/bfx-facs-base')
 
-const KEY_PREFIX = 'rate-limit'
+const DEFAULT_KEY_PREFIX = 'rate-limit'
 
 const CONSUME_FIXED = 'rateLimitConsumeFixed'
 const CONSUME_ROLLING = 'rateLimitConsumeRolling'
+const CONSUME_SLIDING = 'rateLimitConsumeSliding'
 const ACQUIRE = 'rateLimitAcquire'
 const RELEASE = 'rateLimitRelease'
+const RELEASE_SLIDING = 'rateLimitReleaseSliding'
 
 const SCRIPTS = {
   [CONSUME_FIXED]: `
@@ -38,6 +40,17 @@ const SCRIPTS = {
     redis.call('PEXPIRE', KEYS[1], window)
     return {0, math.ceil(window / 1000)}
   `,
+  [CONSUME_SLIDING]: `
+    local limit = tonumber(ARGV[1])
+    local ttl = tonumber(ARGV[2])
+    local current = redis.call('GET', KEYS[1])
+    if current and tonumber(current) >= limit then
+      return {1, redis.call('TTL', KEYS[1])}
+    end
+    redis.call('INCR', KEYS[1])
+    redis.call('EXPIRE', KEYS[1], ttl)
+    return {0, redis.call('TTL', KEYS[1])}
+  `,
   [ACQUIRE]: `
     local ttl = tonumber(ARGV[2])
     local current = redis.call('INCR', KEYS[1])
@@ -57,6 +70,16 @@ const SCRIPTS = {
       return 0
     end
     return count
+  `,
+  [RELEASE_SLIDING]: `
+    local ttl = tonumber(ARGV[1])
+    local count = redis.call('DECR', KEYS[1])
+    if count <= 0 then
+      redis.call('DEL', KEYS[1])
+      return 0
+    end
+    redis.call('EXPIRE', KEYS[1], ttl)
+    return count
   `
 }
 
@@ -65,15 +88,22 @@ class RateLimitFacility extends Base {
     super(caller, opts, ctx)
 
     this.name = 'rate-limit'
-    this._hasConf = true
+    // A programmatic opts.conf replaces the config file entirely, so the base
+    // file read is skipped.
+    this._hasConf = !opts.conf
+    if (opts.conf) {
+      this.conf = opts.conf
+    }
     // The base already defaulted opts.ns to its own name ('facility'); re-default
     // from the original opts so a direct instantiation without ns finds the
     // 'rate-limit' config key, while an explicit opts.ns still wins.
     this.opts = Object.assign({ ns: this.name }, opts)
+    this._keyPrefix = opts.keyPrefix || DEFAULT_KEY_PREFIX
     this.init()
 
     this._clients = this._clientsFromOpts(opts)
-    this._exempt = new Set((this.conf || {}).exempt || [])
+    const exempt = opts.exempt || (this.conf || {}).exempt || []
+    this._exempt = new Set(exempt.map(String))
   }
 
   _clientsFromOpts (opts) {
@@ -117,7 +147,7 @@ class RateLimitFacility extends Base {
         throw new Error(`rate-limit resource "${resource}" requires an integer "interval" in seconds`)
       }
 
-      if (conf.window !== undefined && conf.window !== 'fixed' && conf.window !== 'rolling') {
+      if (conf.window !== undefined && conf.window !== 'fixed' && conf.window !== 'rolling' && conf.window !== 'sliding') {
         throw new Error(`rate-limit resource "${resource}" has an unknown "window"`)
       }
     }
@@ -150,7 +180,7 @@ class RateLimitFacility extends Base {
       throw new Error('rate-limit id must be a non-empty string')
     }
 
-    return `${KEY_PREFIX}:${resource}:${id}`
+    return `${this._keyPrefix}:${resource}:${id}`
   }
 
   _validate (resource, id) {
@@ -187,6 +217,10 @@ class RateLimitFacility extends Base {
       return client[CONSUME_ROLLING](key, now, conf.interval * 1000, conf.limit, this._member(now))
     }
 
+    if (conf.window === 'sliding') {
+      return client[CONSUME_SLIDING](key, conf.limit, conf.interval)
+    }
+
     return client[CONSUME_FIXED](key, conf.limit, conf.interval)
   }
 
@@ -199,16 +233,33 @@ class RateLimitFacility extends Base {
 
     const client = this._clientFor(key)
 
+    if (conf.window === 'sliding') {
+      return client[CONSUME_SLIDING](key, conf.limit, conf.interval)
+    }
+
     return client[ACQUIRE](key, conf.limit, conf.interval)
   }
 
   release (resource, id) {
+    // Validate the resource in every mode: sliding release needs the
+    // interval, and a release for an unknown resource is a programming
+    // error, not a no-op.
+    const conf = this._confFor(resource)
+
+    if (typeof id !== 'string' || id === '') {
+      throw new Error('rate-limit id must be a non-empty string')
+    }
+
     if (this.isExempt(id)) {
       return Promise.resolve(0)
     }
 
     const key = this._key(resource, id)
     const client = this._clientFor(key)
+
+    if (conf.window === 'sliding') {
+      return client[RELEASE_SLIDING](key, conf.interval)
+    }
 
     return client[RELEASE](key)
   }

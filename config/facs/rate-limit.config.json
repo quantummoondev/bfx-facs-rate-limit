@@ -32,6 +32,16 @@
       "short2": {
         "limit": 2,
         "interval": 1
+      },
+      "sliding": {
+        "limit": 2,
+        "interval": 3,
+        "window": "sliding"
+      },
+      "sliding2": {
+        "limit": 5,
+        "interval": 3,
+        "window": "sliding"
       }
     }
   },
@@ -40,6 +50,15 @@
       "x": {
         "limit": 0,
         "interval": 60
+      }
+    }
+  },
+  "badwin": {
+    "resources": {
+      "x": {
+        "limit": 1,
+        "interval": 1,
+        "window": "slidy"
       }
     }
   }

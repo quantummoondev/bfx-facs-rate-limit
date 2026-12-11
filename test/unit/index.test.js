@@ -6,8 +6,10 @@ const RateLimitFacility = require('../../index')
 const EXPECTED_COMMANDS = [
   'rateLimitConsumeFixed',
   'rateLimitConsumeRolling',
+  'rateLimitConsumeSliding',
   'rateLimitAcquire',
-  'rateLimitRelease'
+  'rateLimitRelease',
+  'rateLimitReleaseSliding'
 ]
 
 const makeClient = (id) => ({
@@ -16,6 +18,10 @@ const makeClient = (id) => ({
   defineCommand (name) {
     this.defined.push(name)
   }
+})
+
+const start = (fac) => new Promise((resolve, reject) => {
+  fac.start(err => (err ? reject(err) : resolve()))
 })
 
 test('unit', async (t) => {
@@ -30,9 +36,7 @@ test('unit', async (t) => {
   await t.test('defines the scripts on every client', async (t) => {
     const clients = [makeClient('a'), makeClient('b')]
     const fac = new RateLimitFacility({ ctx: { root: './' } }, { clients, ns: 'test' }, {})
-    await new Promise((resolve, reject) => {
-      fac.start(err => (err ? reject(err) : resolve()))
-    })
+    await start(fac)
 
     clients.forEach(client => {
       t.alike(client.defined, EXPECTED_COMMANDS, `commands defined on ${client.id}`)
@@ -71,9 +75,7 @@ test('unit', async (t) => {
     t.is(fac.opts.ns, 'rate-limit', 'ns defaults to the facility name')
     t.ok(fac.conf, 'the rate-limit config namespace resolves')
 
-    await new Promise((resolve, reject) => {
-      fac.start(err => (err ? reject(err) : resolve()))
-    })
+    await start(fac)
     t.is(fac.active, 1)
     t.pass()
   })
@@ -82,6 +84,105 @@ test('unit', async (t) => {
     const fac = new RateLimitFacility({ ctx: { root: './' } }, { client: makeClient('only'), ns: 'test' }, {})
     t.ok(fac.isExempt('exempt-user'))
     t.absent(fac.isExempt('user-1'))
+    t.pass()
+  })
+
+  await t.test('opts.conf replaces the config file', async (t) => {
+    // 'missing-ns' is not in the config file: without opts.conf the start
+    // would fail in the conf validation, so a successful start proves the
+    // file was not read.
+    const fac = new RateLimitFacility({ ctx: { root: './' } }, {
+      client: makeClient('only'),
+      ns: 'missing-ns',
+      conf: {
+        resources: {
+          only: { limit: 2, interval: 5 }
+        }
+      }
+    }, {})
+    t.alike(fac.conf, { resources: { only: { limit: 2, interval: 5 } } })
+
+    await start(fac)
+    t.is(fac.active, 1)
+    t.pass()
+  })
+
+  await t.test('opts.exempt wins over the conf and stringifies ids', (t) => {
+    const fac = new RateLimitFacility({ ctx: { root: './' } }, {
+      client: makeClient('only'),
+      ns: 'test',
+      exempt: [42, 'user-9']
+    }, {})
+    t.ok(fac.isExempt('42'), 'numeric ids are stringified')
+    t.ok(fac.isExempt('user-9'))
+    t.absent(fac.isExempt('exempt-user'), 'the conf exempt list is not merged')
+    t.pass()
+  })
+
+  await t.test('keyPrefix defaults to rate-limit', (t) => {
+    const fac = new RateLimitFacility({ ctx: { root: './' } }, { client: makeClient('only'), ns: 'test' }, {})
+    t.is(fac._key('deposit', 'user-1'), 'rate-limit:deposit:user-1')
+    t.pass()
+  })
+
+  await t.test('opts.keyPrefix changes the key shape', (t) => {
+    const fac = new RateLimitFacility({ ctx: { root: './' } }, {
+      client: makeClient('only'),
+      ns: 'test',
+      keyPrefix: 'core-capital:rate-limiter'
+    }, {})
+    t.is(fac._key('deposit', 'user-1'), 'core-capital:rate-limiter:deposit:user-1')
+    t.pass()
+  })
+
+  await t.test('sliding mode dispatches to the sliding scripts', async (t) => {
+    const calls = []
+    const client = {
+      defined: [],
+      defineCommand (name) {
+        this.defined.push(name)
+      },
+      rateLimitConsumeSliding (key, limit, interval) {
+        calls.push(['consume', key, limit, interval])
+        return Promise.resolve([0, interval])
+      },
+      rateLimitReleaseSliding (key, interval) {
+        calls.push(['release', key, interval])
+        return Promise.resolve(0)
+      }
+    }
+
+    const fac = new RateLimitFacility({ ctx: { root: './' } }, {
+      client,
+      ns: 'missing-ns',
+      conf: {
+        resources: {
+          slide: { limit: 7, interval: 300, window: 'sliding' }
+        }
+      }
+    }, {})
+    await start(fac)
+
+    const [limited] = await fac.consume('slide', 'user-1')
+    t.is(limited, 0, 'consume is allowed')
+
+    const [busy] = await fac.acquire('slide', 'user-1')
+    t.is(busy, 0, 'acquire is allowed')
+
+    const remaining = await fac.release('slide', 'user-1')
+    t.is(remaining, 0, 'release is forwarded')
+
+    t.alike(calls, [
+      ['consume', 'rate-limit:slide:user-1', 7, 300],
+      ['consume', 'rate-limit:slide:user-1', 7, 300],
+      ['release', 'rate-limit:slide:user-1', 300]
+    ], 'consume and acquire share the sliding consume script; release uses the sliding release script')
+    t.pass()
+  })
+
+  await t.test('release rejects unknown resources', async (t) => {
+    const fac = new RateLimitFacility({ ctx: { root: './' } }, { client: makeClient('only'), ns: 'test' }, {})
+    await t.exception(() => fac.release('missing', 'user-1'), /unknown rate-limit resource/)
     t.pass()
   })
 })

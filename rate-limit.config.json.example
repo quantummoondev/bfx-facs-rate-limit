@@ -12,6 +12,11 @@
         "limit": 10,
         "interval": 60,
         "window": "rolling"
+      },
+      "ws-auth": {
+        "limit": 30,
+        "interval": 300,
+        "window": "sliding"
       }
     }
   }
