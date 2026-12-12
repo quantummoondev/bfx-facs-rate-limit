@@ -7,7 +7,6 @@ const EXPECTED_COMMANDS = [
   'rateLimitConsumeFixed',
   'rateLimitConsumeRolling',
   'rateLimitConsumeSliding',
-  'rateLimitAcquire',
   'rateLimitRelease',
   'rateLimitReleaseSliding'
 ]

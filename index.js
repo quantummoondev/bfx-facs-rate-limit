@@ -8,7 +8,6 @@ const DEFAULT_KEY_PREFIX = 'rate-limit'
 const CONSUME_FIXED = 'rateLimitConsumeFixed'
 const CONSUME_ROLLING = 'rateLimitConsumeRolling'
 const CONSUME_SLIDING = 'rateLimitConsumeSliding'
-const ACQUIRE = 'rateLimitAcquire'
 const RELEASE = 'rateLimitRelease'
 const RELEASE_SLIDING = 'rateLimitReleaseSliding'
 
@@ -44,24 +43,18 @@ const SCRIPTS = {
     local limit = tonumber(ARGV[1])
     local ttl = tonumber(ARGV[2])
     local current = redis.call('GET', KEYS[1])
-    if current and tonumber(current) >= limit then
-      return {1, redis.call('TTL', KEYS[1])}
-    end
-    redis.call('INCR', KEYS[1])
-    redis.call('EXPIRE', KEYS[1], ttl)
-    return {0, redis.call('TTL', KEYS[1])}
-  `,
-  [ACQUIRE]: `
-    local ttl = tonumber(ARGV[2])
-    local current = redis.call('INCR', KEYS[1])
-    if current == 1 then
+    if current then
+      if tonumber(current) >= limit then
+        -- denied: pure read, the counter and its expiry stay untouched
+        return {1, redis.call('TTL', KEYS[1])}
+      end
+      redis.call('INCR', KEYS[1])
       redis.call('EXPIRE', KEYS[1], ttl)
+      return {0, ttl}
     end
-    if current > tonumber(ARGV[1]) then
-      redis.call('DECR', KEYS[1])
-      return {1, redis.call('TTL', KEYS[1])}
-    end
-    return {0, redis.call('TTL', KEYS[1])}
+    -- first hit: the counter and its expiry are set in one call
+    redis.call('SET', KEYS[1], 1, 'EX', ttl)
+    return {0, ttl}
   `,
   [RELEASE]: `
     local count = redis.call('DECR', KEYS[1])
@@ -237,7 +230,9 @@ class RateLimitFacility extends Base {
       return client[CONSUME_SLIDING](key, conf.limit, conf.interval)
     }
 
-    return client[ACQUIRE](key, conf.limit, conf.interval)
+    // the fixed counter is shared by consume and acquire: both increment,
+    // only acquire is matched by a release
+    return client[CONSUME_FIXED](key, conf.limit, conf.interval)
   }
 
   release (resource, id) {
