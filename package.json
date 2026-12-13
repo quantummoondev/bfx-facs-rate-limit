@@ -14,7 +14,7 @@
   "devDependencies": {
     "@bitfinex/bfx-facs-redis": "git+https://github.com/bitfinexcom/bfx-facs-redis.git#v2.0.0",
     "@bitfinex/lint-js": "^1.1.0",
-    "brittle": "^4.5.0"
+    "brittle": "^4.6.1"
   },
   "engines": {
     "node": ">=22.0"
@@ -34,6 +34,9 @@
   "scripts": {
     "lint": "bfx-lint-js",
     "lint:fix": "bfx-lint-js --fix",
-    "test": "npm run lint && NODE_ENV=test brittle-node test/**/*.js"
+    "test": "npm run lint && npm run test:unit && npm run test:integration",
+    "test:unit": "brittle-node test/unit/*.test.js",
+    "test:integration": "brittle-node test/integration/*.test.js",
+    "coverage": "npm run lint && brittle-node --coverage test/**/*.test.js"
   }
 }
